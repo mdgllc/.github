@@ -1,0 +1,307 @@
+# Shared Dependabot triage and auto-merge for mdgllc repositories.
+#
+# Called from each repository by a small workflow that runs when that repository's
+# CI finishes (workflow_run), e.g. .github/workflows/dependabot-automerge.yml:
+#
+#   on:
+#     workflow_run:
+#       workflows: [CI]          # the repository's CI workflow name
+#       types: [completed]
+#   permissions: {}
+#   jobs:
+#     dependabot:
+#       uses: mdgllc/.github/.github/workflows/dependabot-automerge.yml@master
+#       permissions: { contents: write, issues: write, pull-requests: write }
+#       with:
+#         merge: true
+#         since: ${{ vars.DEPENDABOT_AUTOMERGE_SINCE }}
+#       secrets: inherit
+#
+# Why workflow_run and not pull_request: a pull_request run started by Dependabot gets
+# a read-only token and only Dependabot secrets. A workflow_run run gets the
+# repository's Actions secrets, so it can use the GitHub App secrets below. They are still
+# stored as both Actions and Dependabot secrets so either trigger works.
+#
+# What it does with each Dependabot pull request, once CI has finished on its head commit:
+#
+#   CI failed                         -> request review from `reviewer`, merge nothing
+#   CI passed, major update           -> label "major-update", request review, merge nothing
+#   CI passed, patch or minor update  -> approve, then merge IF all of:
+#                                          - input `merge` is true (false = repository has no
+#                                            meaningful CI; label and review only)
+#                                          - `since` is set and the PR was opened at or after it
+#                                            (older PRs are a backlog that is cleared by hand,
+#                                            so they never merge and deploy in one burst)
+#                                          - the GitHub App secrets are available (see below)
+#
+# Merging:
+#   merge-mode: auto   -> enables GitHub auto-merge (`gh pr merge --auto`), so the merge still
+#                         waits for the branch's required status checks. If the base branch
+#                         has no protection rules GitHub refuses --auto; CI has already passed
+#                         on this exact commit, so the PR is merged directly instead.
+#   merge-mode: admin  -> merges now with the token owner's ruleset bypass (`--admin`). Needed
+#                         where the org ruleset "Production Restriction" lets only bypass
+#                         actors update the branch (master / production).
+#
+# Token: merges made with the default GITHUB_TOKEN do not start other workflows, so a
+# push-triggered deploy would not run. The merge therefore uses a 1-hour installation token
+# minted from the org-owned GitHub App (secrets AUTOMERGE_APP_KEY plus AUTOMERGE_APP_CLIENT_ID
+# or AUTOMERGE_APP_ID; the Client ID is used when both are set. Org secrets limited to the
+# repositories that auto-merge; the App is installed on the same
+# repositories and is a bypass actor of "Production Restriction"). No personal token, no
+# expiry. Without the App secrets:
+#   require-token: true  -> approve and label only, and say so in the job summary
+#   require-token: false -> merge with GITHUB_TOKEN (fine where the deploy is not an Actions
+#                           push trigger, e.g. Forge's own git webhook)
+name: Dependabot auto-merge (shared)
+
+on:
+  workflow_call:
+    inputs:
+      merge:
+        description: Merge passing patch/minor updates. false = label and request review only.
+        type: boolean
+        default: true
+      since:
+        description: >-
+          ISO-8601 date/time. Only PRs opened at or after it are merged. Empty = merge nothing.
+          Pass the repository variable DEPENDABOT_AUTOMERGE_SINCE.
+        type: string
+        default: ''
+      merge-mode:
+        description: auto (GitHub auto-merge) or admin (merge now with ruleset bypass).
+        type: string
+        default: auto
+      merge-method:
+        description: squash, merge or rebase.
+        type: string
+        default: squash
+      require-token:
+        description: Merge only with the GitHub App token (needed when the merge must start a deploy workflow).
+        type: boolean
+        default: true
+      reviewer:
+        description: GitHub login to assign and request review from when a PR is not merged.
+        type: string
+        default: ''
+    secrets:
+      AUTOMERGE_APP_ID:
+        required: false
+      AUTOMERGE_APP_CLIENT_ID:
+        required: false
+      AUTOMERGE_APP_KEY:
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: dependabot-automerge-${{ github.repository }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+env:
+  # dependabot/fetch-metadata v3.1.0, run directly so it can read a pull request that is
+  # not the triggering event (workflow_run events carry no pull_request)
+  FETCH_METADATA_SHA: 25dd0e34f4fe68f24cc83900b1fe3fe149efef98
+
+jobs:
+  triage:
+    name: Approve, label and merge
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/') &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      contains(fromJSON('["success", "failure", "timed_out"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      CI_URL: ${{ github.event.workflow_run.html_url }}
+      REVIEWER: ${{ inputs.reviewer }}
+
+    steps:
+      - name: Find the pull request
+        id: pr
+        run: |
+          pr=$(gh api -X GET "repos/$GH_REPO/pulls" -f state=open -f head="${GITHUB_REPOSITORY_OWNER}:${HEAD_BRANCH}" --jq '.[0] // empty')
+          if [ -z "$pr" ]; then
+            echo "No open pull request for $HEAD_BRANCH." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "found=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          number=$(jq -r '.number' <<<"$pr")
+          author=$(jq -r '.user.login' <<<"$pr")
+          pr_sha=$(jq -r '.head.sha' <<<"$pr")
+          if [ "$author" != "dependabot[bot]" ]; then
+            echo "#$number was opened by $author, not Dependabot; nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "found=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$pr_sha" != "$HEAD_SHA" ]; then
+            echo "#$number has moved on to $pr_sha since CI ran on $HEAD_SHA; the newer CI run decides." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "found=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          jq '{pull_request: .}' <<<"$pr" >"$RUNNER_TEMP/pull-request-event.json"
+          {
+            echo "found=true"
+            echo "number=$number"
+            echo "created_at=$(jq -r '.created_at' <<<"$pr")"
+            echo "base=$(jq -r '.base.ref' <<<"$pr")"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Check out dependabot/fetch-metadata
+        if: steps.pr.outputs.found == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dependabot/fetch-metadata
+          ref: ${{ env.FETCH_METADATA_SHA }}
+          path: fetch-metadata
+          persist-credentials: false
+
+      - name: Set up Node.js for fetch-metadata
+        if: steps.pr.outputs.found == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Fetch Dependabot metadata
+        id: meta
+        if: steps.pr.outputs.found == 'true'
+        run: |
+          env "GITHUB_EVENT_PATH=$RUNNER_TEMP/pull-request-event.json" GITHUB_EVENT_NAME=pull_request \
+            "INPUT_GITHUB-TOKEN=$GH_TOKEN" "INPUT_ALERT-LOOKUP=" "INPUT_COMPAT-LOOKUP=" \
+            "INPUT_SKIP-COMMIT-VERIFICATION=false" "INPUT_SKIP-VERIFICATION=false" \
+            node fetch-metadata/dist/index.js
+
+      - name: Decide
+        id: decide
+        if: steps.pr.outputs.found == 'true'
+        env:
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          GROUP: ${{ steps.meta.outputs.dependency-group }}
+          NAMES: ${{ steps.meta.outputs.dependency-names }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+          CREATED_AT: ${{ steps.pr.outputs.created_at }}
+          BASE: ${{ steps.pr.outputs.base }}
+          MERGE_ENABLED: ${{ inputs.merge }}
+          SINCE: ${{ inputs.since }}
+          REQUIRE_TOKEN: ${{ inputs.require-token }}
+          HAS_TOKEN: ${{ (secrets.AUTOMERGE_APP_CLIENT_ID != '' || secrets.AUTOMERGE_APP_ID != '') && secrets.AUTOMERGE_APP_KEY != '' }}
+        run: |
+          kind=other
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch | version-update:semver-minor) kind=minor ;;
+            version-update:semver-major) kind=major ;;
+          esac
+
+          if [ "$CI_CONCLUSION" != "success" ]; then
+            action=review; reason="CI finished with \"$CI_CONCLUSION\""
+          elif [ "$kind" = major ]; then
+            action=major; reason="major update: left for review"
+          elif [ "$kind" != minor ]; then
+            action=review; reason="update type \"${UPDATE_TYPE:-unknown}\" is not patch/minor"
+          elif [ "$MERGE_ENABLED" != "true" ]; then
+            action=hold; reason="auto-merge is off in this repository (no test or build check in CI yet)"
+          elif [ -z "$SINCE" ]; then
+            action=hold; reason="DEPENDABOT_AUTOMERGE_SINCE is not set, so nothing is merged yet"
+          elif [ "$(date -d "$CREATED_AT" +%s)" -lt "$(date -d "$SINCE" +%s)" ]; then
+            action=hold; reason="opened $CREATED_AT, before DEPENDABOT_AUTOMERGE_SINCE ($SINCE): backlog, merged by hand"
+          elif [ "$REQUIRE_TOKEN" = "true" ] && [ "$HAS_TOKEN" != "true" ]; then
+            action=hold; reason="AUTOMERGE_APP_CLIENT_ID (or AUTOMERGE_APP_ID) / AUTOMERGE_APP_KEY are not available; a GITHUB_TOKEN merge would not start the deploy"
+          else
+            action=merge; reason="${UPDATE_TYPE#version-update:semver-} update${GROUP:+ (group $GROUP)}"
+          fi
+          echo "action=$action" >>"$GITHUB_OUTPUT"
+          {
+            echo "### Dependabot PR #$NUMBER into \`$BASE\`"
+            echo
+            echo "- Dependencies: ${NAMES:-?}"
+            echo "- Update type: ${UPDATE_TYPE:-?}${GROUP:+, group $GROUP}"
+            echo "- CI: [$CI_CONCLUSION]($CI_URL) on \`$HEAD_SHA\`"
+            echo "- Decision: **$action** ($reason)"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Label and request review
+        if: steps.pr.outputs.found == 'true'
+        env:
+          NUMBER: ${{ steps.pr.outputs.number }}
+          ACTION: ${{ steps.decide.outputs.action }}
+        run: |
+          ensure_label() {
+            gh label list --search "$1" --json name --jq '.[].name' | grep -qx "$1" ||
+              gh label create "$1" --color "$2" --description "$3" || true
+          }
+          ensure_label dependencies 0366d6 "Dependency updates"
+          gh pr edit "$NUMBER" --add-label dependencies || true
+          if [ "$ACTION" = major ]; then
+            ensure_label major-update d93f0b "Major Dependabot update: needs a person to review and merge"
+            gh pr edit "$NUMBER" --add-label major-update
+          fi
+          if [ "$ACTION" != merge ] && [ "$ACTION" != hold ] && [ -n "$REVIEWER" ]; then
+            gh pr edit "$NUMBER" --add-assignee "$REVIEWER" --add-reviewer "$REVIEWER" ||
+              echo "::warning::Could not request a review from $REVIEWER."
+          fi
+
+      - name: Approve
+        if: steps.decide.outputs.action == 'merge'
+        env:
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          approved=$(gh api "repos/$GH_REPO/pulls/$NUMBER/reviews" --paginate \
+            --jq "[.[] | select(.user.login == \"github-actions[bot]\" and .state == \"APPROVED\" and .commit_id == \"$HEAD_SHA\")] | length")
+          if [ "$approved" -gt 0 ]; then
+            echo "Already approved at $HEAD_SHA."
+          else
+            gh pr review "$NUMBER" --approve --body "CI passed on $HEAD_SHA: $CI_URL" ||
+              echo "::warning::Could not approve (is \"Allow GitHub Actions to create and approve pull requests\" on?)."
+          fi
+
+      - name: Create GitHub App token
+        id: app
+        if: steps.decide.outputs.action == 'merge' && inputs.require-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMERGE_APP_CLIENT_ID }}
+          app-id: ${{ secrets.AUTOMERGE_APP_CLIENT_ID == '' && secrets.AUTOMERGE_APP_ID || '' }}
+          private-key: ${{ secrets.AUTOMERGE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: Merge
+        if: steps.decide.outputs.action == 'merge'
+        env:
+          NUMBER: ${{ steps.pr.outputs.number }}
+          AUTOMERGE_TOKEN: ${{ steps.app.outputs.token }}
+          MODE: ${{ inputs.merge-mode }}
+          METHOD: ${{ inputs.merge-method }}
+        run: |
+          token=${AUTOMERGE_TOKEN:-$GH_TOKEN}
+          [ -n "$AUTOMERGE_TOKEN" ] || echo "::notice::Merging with GITHUB_TOKEN; push-triggered workflows will not run for this merge."
+          case "$MODE" in
+            admin)
+              GH_TOKEN=$token gh pr merge "$NUMBER" "--$METHOD" --admin --match-head-commit "$HEAD_SHA"
+              echo "- Merged #$NUMBER at \`$HEAD_SHA\` (admin bypass)." >>"$GITHUB_STEP_SUMMARY" ;;
+            auto)
+              if out=$(GH_TOKEN=$token gh pr merge "$NUMBER" "--$METHOD" --auto --match-head-commit "$HEAD_SHA" 2>&1); then
+                echo "$out"
+                echo "- Auto-merge enabled on #$NUMBER; it merges when the required checks pass." >>"$GITHUB_STEP_SUMMARY"
+              elif grep -qiE 'protected branch rules not configured|clean status' <<<"$out"; then
+                echo "$out"
+                echo "::notice::The base branch has no required checks; CI already passed on $HEAD_SHA, so merging directly."
+                GH_TOKEN=$token gh pr merge "$NUMBER" "--$METHOD" --match-head-commit "$HEAD_SHA"
+                echo "- Merged #$NUMBER at \`$HEAD_SHA\` (base branch has no required checks)." >>"$GITHUB_STEP_SUMMARY"
+              else
+                echo "$out"; exit 1
+              fi ;;
+            *) echo "::error::Unknown merge-mode \"$MODE\" (use auto or admin)."; exit 1 ;;
+          esac
