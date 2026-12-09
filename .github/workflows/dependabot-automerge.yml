@@ -25,7 +25,10 @@
 # What it does with each Dependabot pull request, once CI has finished on its head commit:
 #
 #   CI failed                         -> request review from `reviewer`, merge nothing
-#   CI passed, major update           -> label "major-update", request review, merge nothing
+#   CI passed, major update           -> label "major-update", request review, merge nothing,
+#                                        EXCEPT when every updated package matches
+#                                        `major-allowed` (default: WordPress core and plugins),
+#                                        which is treated like a patch/minor update below
 #   CI passed, patch or minor update  -> approve, then merge IF all of:
 #                                          - input `merge` is true (false = repository has no
 #                                            meaningful CI; label and review only)
@@ -84,6 +87,13 @@ on:
         description: GitHub login to assign and request review from when a PR is not merged.
         type: string
         default: ''
+      major-allowed:
+        description: >-
+          Extended regular expression (grep -E) for package names whose MAJOR updates merge like
+          patch/minor ones once CI passes. A PR qualifies only when every package it updates
+          matches. Default: WordPress core and plugins. Empty = every major update waits for review.
+        type: string
+        default: '^(roots/wordpress(-no-content|-full)?|johnpbloch/wordpress(-core)?|wp-plugin/.+|wpackagist-plugin/.+|wpengine/advanced-custom-fields-pro)$'
     secrets:
       AUTOMERGE_APP_ID:
         required: false
@@ -194,12 +204,23 @@ jobs:
           SINCE: ${{ inputs.since }}
           REQUIRE_TOKEN: ${{ inputs.require-token }}
           HAS_TOKEN: ${{ (secrets.AUTOMERGE_APP_CLIENT_ID != '' || secrets.AUTOMERGE_APP_ID != '') && secrets.AUTOMERGE_APP_KEY != '' }}
+          MAJOR_ALLOWED: ${{ inputs.major-allowed }}
         run: |
           kind=other
           case "$UPDATE_TYPE" in
             version-update:semver-patch | version-update:semver-minor) kind=minor ;;
             version-update:semver-major) kind=major ;;
           esac
+
+          # WordPress core and plugin majors (or whatever major-allowed matches) merge like
+          # patch/minor updates, but only when EVERY package in the PR matches.
+          if [ "$kind" = major ] && [ -n "$MAJOR_ALLOWED" ] && [ -n "$NAMES" ]; then
+            names=$(tr ',' '\n' <<<"$NAMES" | sed 's/^ *//; s/ *$//' | grep -v '^$')
+            if [ -n "$names" ] && ! grep -qvE "$MAJOR_ALLOWED" <<<"$names"; then
+              kind=minor
+              UPDATE_TYPE="$UPDATE_TYPE (allowed: WordPress core/plugin)"
+            fi
+          fi
 
           if [ "$CI_CONCLUSION" != "success" ]; then
             action=review; reason="CI finished with \"$CI_CONCLUSION\""
