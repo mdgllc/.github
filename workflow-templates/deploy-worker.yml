@@ -1,4 +1,7 @@
 # Deploys one Cloudflare Worker. Called by deploy-production.yml and rollback.yml.
+#
+# --strict stops the deploy when the live Worker was changed in the Cloudflare dashboard,
+# instead of overwriting it. The Worker's own secrets stay in Cloudflare.
 name: Deploy
 
 on:
@@ -17,6 +20,9 @@ on:
     secrets:
       cloudflare_api_token:
         required: true
+      cloudflare_account_id:
+        description: Only when it is not in the wrangler file
+        required: false
 
 permissions:
   contents: read
@@ -69,7 +75,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.deploy_ref || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -77,15 +83,26 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: Go back to the rollback commit
+        if: inputs.deploy_ref != ''
+        env:
+          DEPLOY_REF: ${{ inputs.deploy_ref }}
+        run: |
+          cp .github/scripts/health-check.sh "$RUNNER_TEMP/"
+          git checkout -q --detach "$DEPLOY_REF"
+          mkdir -p .github/scripts && cp "$RUNNER_TEMP/health-check.sh" .github/scripts/
+
       - run: npm ci --no-audit --no-fund
 
       - name: Deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.cloudflare_api_token }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy --message "$(git rev-parse --short HEAD)"
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.cloudflare_account_id }}
+        run: |
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || unset CLOUDFLARE_ACCOUNT_ID
+          npm run deploy -- --strict --message "$(git rev-parse --short HEAD)"
 
       - name: Health check
         env:
           SITE_URL: ${{ inputs.site_url }}
-        run: curl -fsSL --max-time 30 --retry 3 --retry-all-errors -o /dev/null -w '%{http_code} %{url_effective}\n' "$SITE_URL/"
+        run: bash .github/scripts/health-check.sh

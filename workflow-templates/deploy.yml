@@ -21,6 +21,10 @@ on:
         description: The site's Forge user
         required: true
         type: string
+      site_dir:
+        description: The site's folder in the user's home. Empty = the host name of site_url.
+        type: string
+        default: ''
       health_paths:
         description: Key pages, separated by spaces. The deploy fails if one does not load.
         type: string
@@ -117,9 +121,10 @@ jobs:
       - name: Run deploy/deploy.sh on the server
         env:
           SITE_BRANCH: ${{ inputs.environment }}
+          SITE_DIR: ${{ inputs.site_dir }}
           DEPLOY_REF: ${{ inputs.deploy_ref }}
         run: |
-          export SITE_PATH="/home/$SSH_USER/${SITE_URL#https://}"
+          export SITE_PATH="/home/$SSH_USER/${SITE_DIR:-${SITE_URL#https://}}"
           bash .github/scripts/remote-run.sh deploy/deploy.sh
 
       - name: Purge Cloudflare
