@@ -1,48 +1,48 @@
 #!/usr/bin/env bash
 #
-# Loads the key pages after a deploy and fails if one does not answer 200 or shows a
-# PHP error. When Cloudflare challenges the runner, the page is loaded on the server
-# itself, through the "server" ssh entry that ssh-tunnel-setup.sh wrote.
+# Loads the key pages after a deploy and fails if one does not end on a 200 or shows a
+# PHP error. The pages are loaded on the server itself, through the "server" ssh entry
+# that ssh-tunnel-setup.sh wrote, because Cloudflare blocks GitHub's runners on some sites.
 #
 # Inputs (environment): SITE_URL, HEALTH_PATHS (separated by spaces), RETRY_WAIT (seconds)
 
-set -uo pipefail
+set -euo pipefail
 
 host=${SITE_URL#https://}
+[[ $host =~ ^[A-Za-z0-9.-]+$ ]] || { echo "::error::SITE_URL must look like https://www.example.com"; exit 1; }
+[[ $HEALTH_PATHS =~ ^/[A-Za-z0-9._/\ -]*$ ]] || { echo "::error::HEALTH_PATHS must be paths separated by spaces"; exit 1; }
+
+if ssh server "bash -s -- $host ${RETRY_WAIT:-10} $HEALTH_PATHS" >health.txt <<'EOF'
+host=$1; wait=$2; shift 2
 errors='Fatal error|Parse error|critical error on this website|Error establishing a database connection'
 body=$(mktemp)
-headers=$(mktemp)
-trap 'rm -f "$body" "$headers"' EXIT
-
-load() { # load <path>: sets status, fills $body
-    local url="$SITE_URL$1?deploy-check=${GITHUB_SHA:0:12}-$GITHUB_RUN_ID-$attempt"
-    status=$(curl -sS -L --max-redirs 5 -o "$body" -D "$headers" -w '%{http_code}' --max-time 30 \
-        -H 'Cache-Control: no-cache' -A "Deploy health check (GitHub Actions; $GITHUB_REPOSITORY)" "$url")
-    if grep -qi '^cf-mitigated: challenge' "$headers"; then
-        echo "Cloudflare challenged this runner; loading $1 on the server."
-        ssh server "curl -sSkL --max-redirs 5 --max-time 30 -w '\n%{http_code}' --resolve '$host:443:127.0.0.1' '$url'" </dev/null >"$body"
-        status=$(tail -n 1 "$body")
-    fi
-}
-
-read -r -a paths <<<"$HEALTH_PATHS"
+trap 'rm -f "$body"' EXIT
 fail=0
-for path in "${paths[@]}"; do
+for path in "$@"; do
     ok=false
     for attempt in 1 2 3; do
-        load "$path"
+        status=$(curl -sS -k -L --max-redirs 5 --max-time 30 -o "$body" -w '%{http_code}' \
+            --resolve "$host:443:127.0.0.1" --resolve "$host:80:127.0.0.1" -H 'Cache-Control: no-cache' \
+            -A 'Deploy health check' "https://$host$path?deploy-check=$(date +%s)")
         if [ "$status" = 200 ] && ! grep -qE "$errors" "$body"; then
             ok=true
             break
         fi
-        echo "$path attempt $attempt: HTTP ${status:-000}"
-        sleep "${RETRY_WAIT:-15}"
+        [ "$attempt" = 3 ] || sleep "$wait"
     done
     if $ok; then
-        echo "- $path: OK" | tee -a "$GITHUB_STEP_SUMMARY"
+        echo "- $path: OK"
     else
-        echo "::error::$SITE_URL$path is unhealthy after the deploy (HTTP ${status:-000} or PHP error text)."
+        echo "- $path: FAILED, HTTP ${status:-000} $(grep -oE "$errors" "$body" | head -n 1)"
         fail=1
     fi
 done
 exit $fail
+EOF
+then
+    tee -a "$GITHUB_STEP_SUMMARY" <health.txt
+else
+    cat health.txt
+    echo "::error::$SITE_URL is unhealthy after the deploy."
+    exit 1
+fi

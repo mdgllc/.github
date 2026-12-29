@@ -18,7 +18,7 @@ Add them under Actions > New workflow, or copy them from [`workflow-templates`](
 | File | Does |
 |---|---|
 | `ci.yml` | Lint, audit, build and smoke test, on every pull request and on pushes to the deploy branches. Start from `ci-bedrock`, `ci-laravel` or `ci-worker`. |
-| `deploy.yml` | The deploy itself: environment, wait for CI, deploy, cache purge, health check. For a Cloudflare Worker, start from `deploy-worker` and pass only the inputs and the secret it takes. |
+| `deploy.yml` | The deploy itself: environment, wait for CI, deploy, cache purge, and a health check of the key pages on the server. For a Cloudflare Worker, start from `deploy-worker` and pass only the inputs and the secret it takes. |
 | `deploy-development.yml`, `deploy-production.yml` | Call `deploy.yml` when their branch changes. |
 | `rollback.yml` | Puts an earlier commit back. Keep its `purge_hosts` and `health_paths` the same as in the deploy files. |
 | `security-audit.yml` | Weekly audit, and on pull requests. |
@@ -28,6 +28,7 @@ From [`templates`](../templates), copy `scripts` to `.github/scripts`, `deploy/d
 
 - Pin every action to a commit, with the version in a comment.
 - Every workflow declares its own `permissions`.
+- Repositories of the same type keep `deploy.yml`, `rollback.yml` and `.github/scripts` identical. Only the values in the deploy files (address, user, key pages, purge hosts) differ.
 - The PHP version is set once, in `.php-version`, and the Node version in `.nvmrc`.
 
 ## Secrets and variables
