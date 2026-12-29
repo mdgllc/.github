@@ -17,6 +17,10 @@
 # rewrites the checkout cannot change the copy that is running. No secret is sent
 # to the server.
 
+# The single-quoted $ expressions and the ssh command strings are built here on purpose to
+# expand on the server, not on the runner.
+# shellcheck disable=SC2016,SC2029
+
 set -Eeuo pipefail
 
 fail() {
