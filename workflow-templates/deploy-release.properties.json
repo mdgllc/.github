@@ -1,0 +1,7 @@
+{
+  "name": "MDG: Deploy (server, reusable)",
+  "description": "Waits for CI, deploys over a Cloudflare Tunnel, purges the cache and checks key pages.",
+  "categories": [
+    "deployment"
+  ]
+}

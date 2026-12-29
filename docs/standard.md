@@ -18,7 +18,7 @@ Add them under Actions > New workflow, or copy them from [`workflow-templates`](
 | File | Does |
 |---|---|
 | `ci.yml` | Lint, audit, build and smoke test, on every pull request and on pushes to the deploy branches. Start from `ci-bedrock`, `ci-laravel` or `ci-worker`. |
-| `deploy.yml` | The deploy itself: environment, wait for CI, deploy, cache purge, and a health check of the key pages on the server. For a Cloudflare Worker, start from `deploy-worker` and pass only the inputs and the secret it takes. |
+| `deploy.yml` | The deploy itself: environment, wait for CI, deploy, cache purge, and a health check of the key pages on the server. For a site with release folders, start from `deploy-release`. For a Cloudflare Worker, start from `deploy-worker` and pass only the inputs and the secrets it takes. |
 | `deploy-development.yml`, `deploy-production.yml` | Call `deploy.yml` when their branch changes. |
 | `rollback.yml` | Puts an earlier commit back. Keep its `purge_hosts` and `health_paths` the same as in the deploy files. |
 | `security-audit.yml` | Weekly audit, and on pull requests. |
