@@ -1,0 +1,24 @@
+# Dependabot triage and auto-merge. The rules are in the shared workflow.
+# Nothing merges until the repository variable DEPENDABOT_AUTOMERGE_SINCE is set.
+name: Dependabot auto-merge
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  dependabot:
+    uses: mdgllc/.github/.github/workflows/dependabot-automerge.yml@master
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    with:
+      merge: true
+      since: ${{ vars.DEPENDABOT_AUTOMERGE_SINCE }}
+      # Dependabot branches are named dependabot/<ecosystem>/<target branch>/...
+      merge-mode: ${{ contains(github.event.workflow_run.head_branch, '/production/') && 'admin' || 'auto' }}
+    secrets: inherit

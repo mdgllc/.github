@@ -1,0 +1,8 @@
+{
+  "name": "MDG: CI (Laravel)",
+  "description": "Pint, Biome, TypeScript, audits, build and tests.",
+  "categories": [
+    "php",
+    "laravel"
+  ]
+}

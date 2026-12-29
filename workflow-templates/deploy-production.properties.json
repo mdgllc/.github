@@ -1,0 +1,7 @@
+{
+  "name": "MDG: Deploy production",
+  "description": "Deploys the production branch.",
+  "categories": [
+    "deployment"
+  ]
+}

@@ -1,0 +1,30 @@
+name: Deploy production
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # A manual run from another branch would deploy the wrong code
+    if: github.ref == 'refs/heads/production'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production
+      site_url: https://www.example.com
+      site_user: prd-example
+      purge_hosts: www.example.com example.com
+    secrets:
+      ssh_private_key: ${{ secrets.SSH_PRIVATE_KEY_PRODUCTION }}
+      cf_access_client_id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      cf_access_client_secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      cloudflare_purge_token: ${{ secrets.CLOUDFLARE_PURGE_TOKEN }}

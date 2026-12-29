@@ -1,0 +1,7 @@
+{
+  "name": "MDG: Security audit",
+  "description": "Weekly Composer and npm audit.",
+  "categories": [
+    "security"
+  ]
+}

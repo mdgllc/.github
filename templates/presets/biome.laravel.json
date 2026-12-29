@@ -1,0 +1,95 @@
+{
+    "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+    "vcs": {
+        "enabled": true,
+        "clientKind": "git",
+        "useIgnoreFile": true
+    },
+    "files": {
+        "includes": [
+            "**/*.ts",
+            "**/*.js",
+            "**/*.cjs",
+            "**/*.mjs",
+            "**/*.json",
+            "**/*.css",
+            "!**/node_modules",
+            "!public",
+            "!vendor",
+            "!storage",
+            "!bootstrap/cache",
+            "!resources/views/vendor",
+            "!package.json",
+            "!package-lock.json",
+            "!composer.json",
+            "!composer.lock"
+        ]
+    },
+    "formatter": {
+        "enabled": true,
+        "indentStyle": "space",
+        "indentWidth": 4,
+        "lineWidth": 120
+    },
+    "javascript": {
+        "formatter": {
+            "quoteStyle": "single",
+            "semicolons": "always",
+            "trailingCommas": "all",
+            "arrowParentheses": "always",
+            "bracketSpacing": true
+        }
+    },
+    "json": {
+        "formatter": {
+            "indentWidth": 4
+        }
+    },
+    "css": {
+        "parser": {
+            "tailwindDirectives": true
+        },
+        "formatter": {
+            "quoteStyle": "single"
+        }
+    },
+    "linter": {
+        "enabled": true,
+        "rules": {
+            "preset": "recommended",
+            "suspicious": {
+                "noExplicitAny": "info",
+                "noConsole": {
+                    "level": "warn",
+                    "options": {
+                        "allow": [
+                            "warn",
+                            "error"
+                        ]
+                    }
+                },
+                "useIterableCallbackReturn": "off"
+            },
+            "style": {
+                "useConst": "error",
+                "noDescendingSpecificity": "off",
+                "noNonNullAssertion": "info"
+            },
+            "complexity": {
+                "noImportantStyles": "off",
+                "useOptionalChain": "warn"
+            },
+            "correctness": {
+                "noUnusedVariables": "warn",
+                "noUnusedImports": "error"
+            }
+        }
+    },
+    "assist": {
+        "actions": {
+            "source": {
+                "organizeImports": "on"
+            }
+        }
+    }
+}

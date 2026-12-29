@@ -1,0 +1,7 @@
+{
+  "name": "MDG: Dependabot auto-merge",
+  "description": "Calls the shared auto-merge workflow after CI.",
+  "categories": [
+    "dependency-management"
+  ]
+}

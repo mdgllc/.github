@@ -1,0 +1,117 @@
+name: CI
+
+# Runs on every pull request and on pushes to the two long-lived branches. It is
+# the gate Dependabot auto-merge waits on, so anything that would make an
+# unattended dependency bump unsafe belongs here.
+
+on:
+  pull_request:
+  push:
+    branches: [development, production]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  php:
+    name: PHP install, lint and boot
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version-file: .php-version
+          extensions: mbstring, intl, zip, mysqli, gd, exif, sodium, bcmath, imagick
+          coverage: none
+          tools: composer:v2
+
+      - name: Validate composer.json against composer.lock
+        run: composer validate --strict --no-check-publish
+
+      - name: Cache Composer downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress
+
+      - name: Audit dependencies for known vulnerabilities
+        run: composer audit --locked --no-interaction
+
+      - name: Lint authored PHP
+        run: |
+          fail=0; count=0
+          while IFS= read -r -d '' f; do
+            count=$((count + 1))
+            php -l "$f" > /dev/null 2>&1 || { echo "::error file=$f::PHP parse error"; php -l "$f"; fail=1; }
+          done < <(find config web .github/scripts \( -path web/wp -o -path web/app/plugins \) -prune -o -name '*.php' -type f -print0)
+          echo "linted $count files"
+          test "$count" -gt 0 || { echo "::error::linted zero files"; exit 1; }
+          exit $fail
+
+      - name: Check code style
+        run: composer lint
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Lint JavaScript and CSS
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+
+      - name: Verify the tree Composer produced
+        run: |
+          test -f web/wp/wp-settings.php || { echo "::error::WordPress core missing"; exit 1; }
+
+      - name: Boot WordPress on an empty database and load pages
+        run: |
+          sudo systemctl start mysql
+          mysql -uroot -proot -e "CREATE DATABASE wp_ci"
+          cat > .env <<ENV
+          WP_ENV=development
+          WP_HOME=http://localhost
+          DB_NAME=wp_ci
+          DB_USER=root
+          DB_PASSWORD=root
+          DB_HOST=127.0.0.1
+          ENV
+          for k in AUTH_KEY SECURE_AUTH_KEY LOGGED_IN_KEY NONCE_KEY AUTH_SALT SECURE_AUTH_SALT LOGGED_IN_SALT NONCE_SALT; do echo "$k=$(openssl rand -hex 32)" >> .env; done
+          bash .github/scripts/boot-check.sh
+
+      - name: Fail if a secret or a dump was committed
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$|\.(pem|key|p12|pfx)$|\.sql(\.gz)?$|(^|/)auth\.json$|(^|/)wp-config-local\.php$'; then
+            echo "::error::a secret, key or database dump is tracked: remove it and rotate it"; exit 1
+          fi
+
+  workflows:
+    name: Workflow syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Parse every workflow and the Dependabot config
+        run: |
+          python3 - <<'PY'
+          import sys, glob, yaml
+          bad = 0
+          for p in sorted(glob.glob('.github/workflows/*.yml') + ['.github/dependabot.yml']):
+              try:
+                  yaml.safe_load(open(p, encoding='utf-8')); print('ok  ', p)
+              except Exception as e:
+                  print('FAIL', p, e); bad = 1
+          sys.exit(bad)
+          PY
