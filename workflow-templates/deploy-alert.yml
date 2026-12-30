@@ -1,0 +1,17 @@
+# Emails the team when a deploy or a rollback fails. The email itself is in the shared workflow.
+# GitHub only runs this from the default branch.
+name: Deploy alert
+
+on:
+  workflow_run:
+    workflows: [Deploy, Deploy development, Deploy staging, Deploy production, Rollback]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  alert:
+    uses: mdgllc/.github/.github/workflows/deploy-alert.yml@master
+    with:
+      to: team@example.com
+    secrets: inherit

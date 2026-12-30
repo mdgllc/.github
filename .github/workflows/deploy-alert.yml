@@ -1,0 +1,67 @@
+# Emails the team when a deploy or a rollback fails.
+#
+# Called from each repository by a small workflow that runs when its deploys finish
+# (workflow-templates/deploy-alert.yml). GitHub only starts it from the repository's default branch.
+#
+# Uses the organization secrets SMTP_SERVER, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD and SMTP_FROM.
+name: Deploy alert (shared)
+
+on:
+  workflow_call:
+    inputs:
+      to:
+        description: Address that gets the email
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  email:
+    name: Email the team
+    if: contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Send the email
+        env:
+          MAIL_TO: ${{ inputs.to }}
+          SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          STARTED_BY: ${{ github.event.workflow_run.triggering_actor.login }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          for name in SMTP_SERVER SMTP_PORT SMTP_USERNAME SMTP_PASSWORD SMTP_FROM; do
+            [ -n "${!name}" ] || { echo "::error::The secret $name is not available to this repository."; exit 1; }
+          done
+          # SMTP_FROM can be "Name <address>"
+          sender=${SMTP_FROM##*<}
+          sender=${sender%>}
+          scheme=smtp
+          [ "$SMTP_PORT" != 465 ] || scheme=smtps
+
+          printf '%s\r\n' \
+            "From: $SMTP_FROM" \
+            "To: $MAIL_TO" \
+            "Subject: ${GITHUB_REPOSITORY#*/}: $WORKFLOW failed" \
+            "Date: $(date -R)" \
+            "Content-Type: text/plain; charset=utf-8" \
+            "" \
+            "$WORKFLOW failed in $GITHUB_REPOSITORY." \
+            "" \
+            "Branch: $BRANCH" \
+            "Commit: ${COMMIT:0:12}" \
+            "Started by: $STARTED_BY" \
+            "Log: $RUN_URL" \
+            "" \
+            "Check the log, then fix it or run the Rollback workflow." |
+            curl --silent --show-error --fail --ssl-reqd --max-time 60 --retry 2 \
+              --url "$scheme://$SMTP_SERVER:$SMTP_PORT" --user "$SMTP_USERNAME:$SMTP_PASSWORD" \
+              --mail-from "$sender" --mail-rcpt "$MAIL_TO" --upload-file -
+          echo "Sent to $MAIL_TO."

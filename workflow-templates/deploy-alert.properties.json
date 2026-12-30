@@ -1,0 +1,7 @@
+{
+  "name": "MDG: Deploy alert",
+  "description": "Emails the team when a deploy or a rollback fails.",
+  "categories": [
+    "deployment"
+  ]
+}
