@@ -33,6 +33,7 @@ jobs:
       - name: Confirm the commit is on this branch
         env:
           COMMIT: ${{ inputs.commit }}
+          REQUIRED_FILES: composer.json web/wp-config.php
         run: bash .github/scripts/verify-rollback.sh
 
   development:

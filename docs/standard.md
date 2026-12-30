@@ -20,7 +20,7 @@ Add them under Actions > New workflow, or copy them from [`workflow-templates`](
 | `ci.yml` | Lint, audit, build and smoke test, on every pull request and on pushes to the deploy branches. Start from `ci-bedrock`, `ci-laravel` or `ci-worker`. |
 | `deploy.yml` | The deploy itself: environment, wait for CI, deploy, cache purge, and a health check of the key pages on the server. For a site with release folders, start from `deploy-release`. For a Cloudflare Worker, start from `deploy-worker` and pass only the inputs and the secrets it takes. |
 | `deploy-development.yml`, `deploy-production.yml` | Call `deploy.yml` when their branch changes. |
-| `rollback.yml` | Puts an earlier commit back. Keep its `purge_hosts` and `health_paths` the same as in the deploy files. |
+| `rollback.yml` | Puts an earlier commit back. Set `REQUIRED_FILES` to the files the deploy cannot run without, so a commit from before a change of layout is refused. Keep its `purge_hosts` and `health_paths` the same as in the deploy files. |
 | `security-audit.yml` | Weekly audit, and on pull requests. |
 | `dependabot-automerge.yml`, `stale.yml` | Where Dependabot is used. |
 
@@ -53,7 +53,7 @@ From [`templates`](../templates), copy `scripts` to `.github/scripts`, `deploy/d
 
 ## Rolling back
 
-Actions > Rollback > Run workflow. Pick the branch of the site, `development` or `production`, and paste the full commit sha. Only a commit on that branch is accepted. Database changes are not undone, and the next deploy of the branch brings the site forward again, so revert the faulty change too.
+Actions > Rollback > Run workflow. Pick the branch of the site, `development` or `production`, and paste the full commit sha. Only a commit or merge made on that branch itself is accepted, and only if it has the files listed in `REQUIRED_FILES`. Database changes are not undone, and the next deploy of the branch brings the site forward again, so revert the faulty change too.
 
 ## Renaming a branch
 
