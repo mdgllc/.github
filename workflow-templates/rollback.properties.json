@@ -1,0 +1,7 @@
+{
+  "name": "MDG: Rollback",
+  "description": "Puts an earlier commit back on a site.",
+  "categories": [
+    "deployment"
+  ]
+}

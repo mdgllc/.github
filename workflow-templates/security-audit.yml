@@ -1,0 +1,54 @@
+# Known advisories in the committed Composer and npm lock files. Nothing is
+# installed: the audits read the lock files. Runs on pull requests into the deploy
+# branches, and weekly so an advisory published against an unchanged lock file
+# still shows up. Fails on any advisory.
+
+name: Security audit
+
+on:
+  pull_request:
+    branches: [development, production]
+  schedule:
+    - cron: '23 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  composer-audit:
+    name: Composer audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version-file: .php-version
+          tools: composer:v2
+          coverage: none
+
+      # A private repository in composer.json (such as a licensed plugin) may warn
+      # that it could not be read; the packages from public sources are still
+      # audited. Abandoned packages are reported, not failed.
+      - name: composer audit
+        run: composer audit --locked --no-interaction --ignore-unreachable --abandoned=report
+
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: npm audit
+        run: npm audit --package-lock-only

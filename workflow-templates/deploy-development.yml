@@ -1,0 +1,29 @@
+name: Deploy development
+
+on:
+  push:
+    branches: [development]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-development
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # A manual run from another branch would deploy the wrong code
+    if: github.ref == 'refs/heads/development'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: development
+      site_url: https://dev.example.com
+      site_user: dev-example
+    secrets:
+      ssh_private_key: ${{ secrets.SSH_PRIVATE_KEY_DEVELOPMENT }}
+      cf_access_client_id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      cf_access_client_secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      cloudflare_purge_token: ${{ secrets.CLOUDFLARE_PURGE_TOKEN }}

@@ -1,0 +1,108 @@
+# Deploys one Cloudflare Worker. Called by deploy-production.yml and rollback.yml.
+#
+# --strict stops the deploy when the live Worker was changed in the Cloudflare dashboard,
+# instead of overwriting it. The Worker's own secrets stay in Cloudflare.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      site_url:
+        required: true
+        type: string
+      deploy_ref:
+        description: Full commit sha to go back to. Empty = the commit that started the run.
+        type: string
+        default: ''
+    secrets:
+      cloudflare_api_token:
+        required: true
+      cloudflare_account_id:
+        description: Only when it is not in the wrangler file
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.site_url }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.site_url }}
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Wait for CI to pass on this commit
+        # A manual run or a rollback does not wait: that commit is already on the branch
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$((SECONDS + 1500))
+          while :; do
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --event push \
+              --json status,conclusion,url --jq '.[0] // empty')
+            if [ -z "$run" ]; then
+              state='not started'
+            else
+              status=$(jq -r .status <<<"$run")
+              conclusion=$(jq -r '.conclusion // ""' <<<"$run")
+              url=$(jq -r .url <<<"$run")
+              if [ "$status" = completed ]; then
+                if [ "$conclusion" = success ]; then
+                  echo "CI passed on ${GITHUB_SHA:0:12}: $url"
+                  exit 0
+                fi
+                echo "::error::CI did not pass on ${GITHUB_SHA:0:12} ($conclusion): $url. Nothing was deployed."
+                exit 1
+              fi
+              state=$status
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::CI is still $state on ${GITHUB_SHA:0:12} after 25 minutes. Nothing was deployed."
+              exit 1
+            fi
+            echo "CI is $state; checking again in 20s."
+            sleep 20
+          done
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Go back to the rollback commit
+        if: inputs.deploy_ref != ''
+        env:
+          DEPLOY_REF: ${{ inputs.deploy_ref }}
+        run: |
+          cp .github/scripts/health-check.sh "$RUNNER_TEMP/"
+          git checkout -q --detach "$DEPLOY_REF"
+          mkdir -p .github/scripts && cp "$RUNNER_TEMP/health-check.sh" .github/scripts/
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.cloudflare_api_token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.cloudflare_account_id }}
+        run: |
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || unset CLOUDFLARE_ACCOUNT_ID
+          npm run deploy -- --strict --message "$(git rev-parse --short HEAD)"
+
+      - name: Health check
+        env:
+          SITE_URL: ${{ inputs.site_url }}
+        run: bash .github/scripts/health-check.sh

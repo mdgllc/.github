@@ -1,0 +1,7 @@
+{
+  "name": "MDG: Deploy (Cloudflare Worker, reusable)",
+  "description": "Waits for CI and deploys the Worker. Save it as deploy.yml.",
+  "categories": [
+    "deployment"
+  ]
+}

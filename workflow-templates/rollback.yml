@@ -1,0 +1,68 @@
+# Puts an earlier commit back on a site. Under "Run workflow", pick the site's branch:
+# development or production. The next deploy of that branch brings the site forward again.
+# Database changes are not undone.
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full 40-character commit sha to put back
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify the commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Confirm the commit is on this branch
+        env:
+          COMMIT: ${{ inputs.commit }}
+          REQUIRED_FILES: composer.json web/wp-config.php
+        run: bash .github/scripts/verify-rollback.sh
+
+  development:
+    needs: verify
+    if: github.ref == 'refs/heads/development'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: development
+      site_url: https://dev.example.com
+      site_user: dev-example
+      deploy_ref: ${{ inputs.commit }}
+    secrets:
+      ssh_private_key: ${{ secrets.SSH_PRIVATE_KEY_DEVELOPMENT }}
+      cf_access_client_id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      cf_access_client_secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      cloudflare_purge_token: ${{ secrets.CLOUDFLARE_PURGE_TOKEN }}
+
+  production:
+    needs: verify
+    if: github.ref == 'refs/heads/production'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production
+      site_url: https://www.example.com
+      site_user: prd-example
+      purge_hosts: www.example.com example.com
+      deploy_ref: ${{ inputs.commit }}
+    secrets:
+      ssh_private_key: ${{ secrets.SSH_PRIVATE_KEY_PRODUCTION }}
+      cf_access_client_id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      cf_access_client_secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      cloudflare_purge_token: ${{ secrets.CLOUDFLARE_PURGE_TOKEN }}

@@ -1,0 +1,43 @@
+# Close dependency-update pull requests nobody has touched for two weeks.
+#
+# Only PRs labelled "dependencies" are considered: stale after 10 days without
+# activity, closed 4 days later (14 days in total). Issues and other PRs are never
+# touched. Dependabot also closes its own PRs when a newer version supersedes them,
+# and opens a fresh PR for the next release after one of its PRs is closed.
+name: Stale dependency PRs
+
+on:
+  schedule:
+    - cron: '30 7 * * *'
+      timezone: America/New_York
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stale:
+    name: Mark and close stale dependency PRs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          only-pr-labels: dependencies
+          # Majors wait for a person; never close them as stale
+          exempt-pr-labels: major-update
+          days-before-issue-stale: -1
+          days-before-issue-close: -1
+          days-before-pr-stale: 10
+          days-before-pr-close: 4
+          stale-pr-label: stale
+          stale-pr-message: >-
+            This dependency update has had no activity for 10 days. It will be closed in 4 days
+            unless it is updated or the `stale` label is removed.
+          close-pr-message: >-
+            Closed after 14 days without activity. Dependabot opens a new pull request when the
+            next version is released.
+          delete-branch: false
+          operations-per-run: 100

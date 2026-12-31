@@ -1,0 +1,7 @@
+{
+  "name": "MDG: CI (WordPress on Bedrock)",
+  "description": "Lint, audit, boot WordPress and load real pages.",
+  "categories": [
+    "php"
+  ]
+}

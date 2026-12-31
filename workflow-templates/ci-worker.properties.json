@@ -1,0 +1,7 @@
+{
+  "name": "MDG: CI (Cloudflare Worker)",
+  "description": "Type-check, audit, test and build.",
+  "categories": [
+    "typescript"
+  ]
+}

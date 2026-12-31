@@ -1,0 +1,167 @@
+# Deploys one site that uses release folders. Called by deploy-production.yml and rollback.yml.
+#
+# GitHub reaches the server through its own Cloudflare Tunnel (cloudflared access ssh and
+# an Access service token), never over an open SSH port. The commit is unpacked into a new
+# folder under releases/, so the server needs no GitHub credentials, then deploy/release.sh
+# builds it and switches `current` to it. A failed build leaves the live release running.
+#
+# Variables: SSH_TUNNEL_HOSTNAME, SSH_KNOWN_HOSTS, and CLOUDFLARE_ZONE_ID when purge_hosts is set
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment
+        required: true
+        type: string
+      site_url:
+        required: true
+        type: string
+      site_user:
+        description: The site's Forge user
+        required: true
+        type: string
+      health_paths:
+        description: Key pages, separated by spaces. The deploy fails if one does not load.
+        type: string
+        default: /
+      purge_hosts:
+        description: Host names to purge from Cloudflare, separated by spaces. Empty = no purge.
+        type: string
+        default: ''
+      deploy_ref:
+        description: Full commit sha to go back to. Empty = the tip of the branch.
+        type: string
+        default: ''
+    secrets:
+      ssh_private_key:
+        required: true
+      cf_access_client_id:
+        required: true
+      cf_access_client_secret:
+        required: true
+      cloudflare_purge_token:
+        required: false
+
+permissions:
+  contents: read
+  actions: read # to find the CI run for this commit
+
+env:
+  SITE_URL: ${{ inputs.site_url }}
+  SSH_USER: ${{ inputs.site_user }}
+  # Pinned cloudflared for the runner side of the tunnel.
+  CLOUDFLARED_VERSION: '2026.10.7'
+  CLOUDFLARED_SHA256: 1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.site_url }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.site_url }}
+    steps:
+      - name: Wait for CI to pass on this commit
+        # A manual run or a rollback does not wait: that commit is already on the branch
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$((SECONDS + 1500))
+          while :; do
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --event push \
+              --json status,conclusion,url --jq '.[0] // empty')
+            if [ -z "$run" ]; then
+              state='not started'
+            else
+              status=$(jq -r .status <<<"$run")
+              conclusion=$(jq -r '.conclusion // ""' <<<"$run")
+              url=$(jq -r .url <<<"$run")
+              if [ "$status" = completed ]; then
+                if [ "$conclusion" = success ]; then
+                  echo "CI passed on ${GITHUB_SHA:0:12}: $url"
+                  exit 0
+                fi
+                echo "::error::CI did not pass on ${GITHUB_SHA:0:12} ($conclusion): $url. Nothing was deployed."
+                exit 1
+              fi
+              state=$status
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::CI is still $state on ${GITHUB_SHA:0:12} after 25 minutes. Nothing was deployed."
+              exit 1
+            fi
+            echo "CI is $state; checking again in 20s."
+            sleep 20
+          done
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the PHP version
+        run: echo "PHP_VERSION=php$(tr -d '[:space:]' <.php-version)" >>"$GITHUB_ENV"
+
+      - name: Connect to the server through its tunnel
+        env:
+          SSH_TUNNEL_HOSTNAME: ${{ vars.SSH_TUNNEL_HOSTNAME }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.ssh_private_key }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.cf_access_client_id }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.cf_access_client_secret }}
+        run: bash .github/scripts/ssh-tunnel-setup.sh
+
+      - name: Unpack the release
+        id: release
+        env:
+          DEPLOY_REF: ${{ inputs.deploy_ref }}
+        run: |
+          id="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          path="/home/$SSH_USER/${SITE_URL#https://}"
+          git archive --format=tar "${DEPLOY_REF:-$GITHUB_SHA}" |
+            ssh server "mkdir -p '$path/releases/$id' && tar -x -C '$path/releases/$id'"
+          echo "id=$id" >>"$GITHUB_OUTPUT"
+          echo "path=$path" >>"$GITHUB_OUTPUT"
+
+      - name: Run deploy/release.sh on the server
+        env:
+          SITE_PATH: ${{ steps.release.outputs.path }}
+          SITE_BRANCH: ${{ github.ref_name }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: bash .github/scripts/remote-run.sh deploy/release.sh
+
+      - name: Purge Cloudflare
+        if: inputs.purge_hosts != ''
+        env:
+          HOSTS: ${{ inputs.purge_hosts }}
+          ZONE: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          TOKEN: ${{ secrets.cloudflare_purge_token }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::The CLOUDFLARE_PURGE_TOKEN secret is not set."; exit 1; }
+          [[ "$ZONE" =~ ^[0-9a-f]{32}$ ]] || { echo "::error::The CLOUDFLARE_ZONE_ID variable is not a 32-character zone id."; exit 1; }
+          payload=$(jq -cn --arg h "$HOSTS" '{hosts: ($h | split(" ") | map(select(length > 0)))}')
+          # The token reaches curl on stdin (--config -), so it is never on a command line.
+          result=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
+            curl -sS --max-time 30 --retry 2 --config - -X POST \
+              -H 'Content-Type: application/json' --data "$payload" \
+              "https://api.cloudflare.com/client/v4/zones/${ZONE}/purge_cache" || true)
+          if jq -e '.success == true' >/dev/null 2>&1 <<<"$result"; then
+            echo "Cloudflare purge OK ($HOSTS)."
+          else
+            echo "::error::Cloudflare purge failed: $(jq -c '.errors' <<<"$result" 2>/dev/null || echo 'no JSON response')"
+            exit 1
+          fi
+
+      - name: Health check
+        env:
+          HEALTH_PATHS: ${{ inputs.health_paths }}
+        run: bash .github/scripts/health-check.sh
+
+      - name: Clean up
+        if: always()
+        run: bash .github/scripts/ssh-tunnel-cleanup.sh

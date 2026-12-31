@@ -1,0 +1,7 @@
+{
+  "name": "MDG: Stale dependency PRs",
+  "description": "Closes dependency updates nobody touched for two weeks.",
+  "categories": [
+    "dependency-management"
+  ]
+}
