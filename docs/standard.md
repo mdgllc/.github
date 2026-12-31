@@ -21,6 +21,7 @@ Add them under Actions > New workflow, or copy them from [`workflow-templates`](
 | `deploy.yml` | The deploy itself: environment, wait for CI, deploy, cache purge, and a health check of the key pages on the server. For a site with release folders, start from `deploy-release`. For a Cloudflare Worker, start from `deploy-worker` and pass only the inputs and the secrets it takes. |
 | `deploy-development.yml`, `deploy-production.yml` | Call `deploy.yml` when their branch changes. |
 | `rollback.yml` | Puts an earlier commit back. Set `REQUIRED_FILES` to the files the deploy cannot run without, so a commit from before a change of layout is refused. Keep its `purge_hosts` and `health_paths` the same as in the deploy files. |
+| `deploy-alert.yml` | Emails the team when a deploy or a rollback fails. Set `to`. It only runs from the default branch. |
 | `security-audit.yml` | Weekly audit, and on pull requests. |
 | `dependabot-automerge.yml`, `stale.yml` | Where Dependabot is used. |
 
@@ -39,6 +40,7 @@ From [`templates`](../templates), copy `scripts` to `.github/scripts`, `deploy/d
 | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Secret | Cloudflare Access service token for SSH |
 | `CLOUDFLARE_PURGE_TOKEN` | Secret | Cache purge |
 | `CLOUDFLARE_API_TOKEN` | Secret | Worker deploys |
+| `SMTP_SERVER`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | Organization secret | Deploy alert emails |
 | `SSH_TUNNEL_HOSTNAME`, `SSH_KNOWN_HOSTS` | Variable | The server's tunnel and host keys |
 | `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_ACCOUNT_ID` | Variable | Purge and Worker deploys |
 
