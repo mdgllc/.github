@@ -13,5 +13,5 @@ jobs:
   alert:
     uses: mdgllc/.github/.github/workflows/deploy-alert.yml@master
     with:
-      to: team@example.com
+      to: digital@mdgsolutions.com
     secrets: inherit
